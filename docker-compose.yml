@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  localstack:
+    image: localstack/localstack:latest
+    container_name: ecommerce-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,sqs,sns,lambda,cloudformation,iam,sts
+      - DEFAULT_REGION=us-east-1
+      - AWS_DEFAULT_REGION=us-east-1
+      - LAMBDA_EXECUTOR=docker
+      - LAMBDA_REMOVE_CONTAINERS=true
+      # Debug level — útil durante desenvolvimento
+      # em produção seria WARN ou ERROR
+      - DEBUG=1
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      # Persiste os dados entre restarts do container
+      # sem isso tudo que você criou some quando reiniciar
+      - "./localstack-data:/var/lib/localstack"
+    healthcheck:
+      # Verifica se o LocalStack está saudável a cada 10 segundos
+      # o Docker reinicia o container se ficar não saudável
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3

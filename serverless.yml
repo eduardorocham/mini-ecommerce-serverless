@@ -1,0 +1,226 @@
+service: ecommerce-serverless
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  region: us-east-1
+  stage: ${opt:stage, 'local'}
+  environment:
+    STAGE: ${self:provider.stage}
+    BUCKET_PRODUTOS: ecommerce-produtos-${self:provider.stage}
+    AWS_ENDPOINT: http://localhost:4566
+    TOPICO_PRODUTO_EVENTS_ARN: !Ref TopicoProdutoEvents
+    TOPICO_PEDIDO_CRIADO_ARN: !Ref TopicoPedidoCriado
+    FILA_CATALOGO_URL: !Ref FilaCatalogo
+    FILA_MODERACAO_URL: !Ref FilaModeracao
+    FILA_EMAIL_URL: !Ref FilaEmail
+    FILA_ESTOQUE_URL: !Ref FilaEstoque
+    FILA_NOTA_URL: !Ref FilaNota
+
+functions:
+  # ── PRODUTOS: HTTP ───────────────────────────────────────
+  uploadFotoProduto:
+    handler: src/modules/produtos/functions/handler.uploadFoto
+    events:
+      - httpApi:
+          path: /produtos/{id}/foto
+          method: post
+
+  # ── PRODUTOS: S3 ─────────────────────────────────────────
+  processarFoto:
+    handler: src/modules/produtos/functions/processar-foto.handler
+    events:
+      - s3:
+          bucket: ecommerce-produtos-${self:provider.stage}
+          event: s3:ObjectCreated:*
+          rules:
+            - prefix: produtos/
+
+  # ── PRODUTOS: SQS ────────────────────────────────────────
+  atualizarCatalogo:
+    handler: src/modules/produtos/functions/atualizar-catalogo.handler
+    events:
+      - sqs:
+          arn: !GetAtt FilaCatalogo.Arn
+          batchSize: 5
+
+  moderarConteudo:
+    handler: src/modules/produtos/functions/moderar-conteudo.handler
+    events:
+      - sqs:
+          arn: !GetAtt FilaModeracao.Arn
+          batchSize: 5
+
+  # ── PEDIDOS: HTTP ────────────────────────────────────────
+  criarPedido:
+    handler: src/modules/pedidos/functions/handler.criar
+    events:
+      - httpApi:
+          path: /pedidos
+          method: post
+
+  # ── PEDIDOS: SQS ─────────────────────────────────────────
+  processarEmail:
+    handler: src/modules/pedidos/functions/processar-email.handler
+    events:
+      - sqs:
+          arn: !GetAtt FilaEmail.Arn
+          batchSize: 1
+
+  processarEstoque:
+    handler: src/modules/pedidos/functions/processar-estoque.handler
+    events:
+      - sqs:
+          arn: !GetAtt FilaEstoque.Arn
+          batchSize: 10
+
+  processarNota:
+    handler: src/modules/pedidos/functions/processar-nota.handler
+    events:
+      - sqs:
+          arn: !GetAtt FilaNota.Arn
+          batchSize: 1
+
+resources:
+  Resources:
+    # ── S3 ───────────────────────────────────────────────
+    BucketProdutos:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ecommerce-produtos-${self:provider.stage}
+
+    # ── SNS ──────────────────────────────────────────────
+    TopicoProdutoEvents:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: produto-events-${self:provider.stage}
+
+    TopicoPedidoCriado:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: pedido-criado-${self:provider.stage}
+
+    # ── SQS: PRODUTOS ────────────────────────────────────
+    FilaCatalogo:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-catalogo-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt FilaCatalogoDLQ.Arn
+          maxReceiveCount: 3
+
+    FilaCatalogoDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-catalogo-dlq-${self:provider.stage}
+
+    FilaModeracao:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-moderacao-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt FilaModeracaoDLQ.Arn
+          maxReceiveCount: 3
+
+    FilaModeracaoDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-moderacao-dlq-${self:provider.stage}
+
+    # ── SQS: PEDIDOS ─────────────────────────────────────
+    FilaEmail:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-email-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt FilaEmailDLQ.Arn
+          maxReceiveCount: 3
+
+    FilaEmailDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-email-dlq-${self:provider.stage}
+
+    FilaEstoque:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-estoque-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt FilaEstoqueDLQ.Arn
+          maxReceiveCount: 3
+
+    FilaEstoqueDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-estoque-dlq-${self:provider.stage}
+
+    FilaNota:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-nota-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt FilaNotaDLQ.Arn
+          maxReceiveCount: 3
+
+    FilaNotaDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: fila-nota-dlq-${self:provider.stage}
+
+    # ── SUBSCRIPTIONS: produto-events ────────────────────
+    AssinaturaCatalogo:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref TopicoProdutoEvents
+        Protocol: sqs
+        Endpoint: !GetAtt FilaCatalogo.Arn
+
+    AssinaturaModeracao:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref TopicoProdutoEvents
+        Protocol: sqs
+        Endpoint: !GetAtt FilaModeracao.Arn
+
+    # ── SUBSCRIPTIONS: pedido-criado ─────────────────────
+    AssinaturaEmail:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref TopicoPedidoCriado
+        Protocol: sqs
+        Endpoint: !GetAtt FilaEmail.Arn
+
+    AssinaturaEstoque:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref TopicoPedidoCriado
+        Protocol: sqs
+        Endpoint: !GetAtt FilaEstoque.Arn
+
+    AssinaturaNota:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref TopicoPedidoCriado
+        Protocol: sqs
+        Endpoint: !GetAtt FilaNota.Arn
+
+plugins:
+  - serverless-plugin-typescript
+  - serverless-offline
+  - serverless-localstack
+
+custom:
+  localstack:
+    stages:
+      - local
+    host: http://localhost
+    edgePort: 4566
+  serverless-offline:
+    httpPort: 3000
+    host: 0.0.0.0
